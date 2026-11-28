@@ -3,8 +3,9 @@
 const path = require('node:path');
 const express = require('express');
 const logic = require('./logic');
+const validate = require('./validate');
 const { withTransaction } = require('./db');
-const { signToken, verifyToken, bearerToken } = require('./auth');
+const { signToken, verifyToken } = require('./auth');
 const { SQL } = require('./queries');
 
 // When Postgres refuses a write, say *why* in terms a person understands.
@@ -56,7 +57,7 @@ const createApp = ({ pool, jwtSecret, jwtExpiry = '8h', log = console }) => {
   // Who is calling? The token proves identity; the database is asked, every
   // time, what that identity is currently allowed to do.
   const loadUser = async (req) => {
-    const token = bearerToken(req.get('authorization'));
+    const token = validate.bearerToken(req.get('authorization'));
     const userId = token ? verifyToken(token, jwtSecret) : null;
     if (userId === null) return null;
     const { rows } = await pool.query(SQL.userById, [userId]);
@@ -73,7 +74,7 @@ const createApp = ({ pool, jwtSecret, jwtExpiry = '8h', log = console }) => {
     permitted(req) ? next() : res.status(403).json({ error: message });
 
   const idParam = (label) => (req, res, next) => {
-    req.id = logic.parseId(req.params.id);
+    req.id = validate.parseId(req.params.id);
     if (req.id === null) return res.status(400).json({ error: `Invalid ${label} id` });
     next();
   };
@@ -123,19 +124,26 @@ const createApp = ({ pool, jwtSecret, jwtExpiry = '8h', log = console }) => {
   });
 
   app.post('/api/login', async (req, res) => {
-    const username = logic.normalizeUsername(req.body?.username);
-    const password = req.body?.password;
-    if (!username || typeof password !== 'string' || !password) {
+    const { username: typed, password } = req.body ?? {};
+    if (typeof typed !== 'string' || !typed.trim() || typeof password !== 'string' || !password) {
       return res.status(400).json({ error: 'Username and password required' });
     }
-    const { rows } = await pool.query(SQL.login, [username, password]);
+    // Every stored username matches the username pattern (the database CHECK
+    // enforces it), and no stored password holds NUL or runs past the length
+    // cap, so input that fails these can't belong to an account. Answer the
+    // same as a wrong password, without asking the database.
+    const username = validate.validateUsername(typed);
+    if (username.error || !validate.couldBePassword(password)) {
+      return res.status(401).json({ error: 'Wrong username or password' });
+    }
+    const { rows } = await pool.query(SQL.login, [username.value, password]);
     if (rows.length === 0) return res.status(401).json({ error: 'Wrong username or password' });
     res.json(session(rows[0]));
   });
 
   app.post('/api/register', async (req, res) => {
-    const username = logic.validateUsername(req.body?.username);
-    const password = logic.validatePassword(req.body?.password);
+    const username = validate.validateUsername(req.body?.username);
+    const password = validate.validatePassword(req.body?.password);
     const error = username.error ?? password.error;
     if (error) return res.status(400).json({ error });
     const { rows } = await pool.query(SQL.register, [username.value, password.value]);
@@ -217,7 +225,7 @@ const createApp = ({ pool, jwtSecret, jwtExpiry = '8h', log = console }) => {
     idParam('queue'),
     allow((req) => logic.isStudent(req.user), 'Only students can join a queue'),
     async (req, res) => {
-      const topic = logic.validateTopic(req.body?.topic);
+      const topic = validate.validateTopic(req.body?.topic);
       if (topic.error) return res.status(400).json({ error: topic.error });
 
       const { rows } = await pool.query(SQL.join, [req.id, req.user.id, topic.value]);
@@ -274,9 +282,9 @@ const createApp = ({ pool, jwtSecret, jwtExpiry = '8h', log = console }) => {
 
   app.post('/api/users', authenticate, adminsOnly, async (req, res) => {
     const body = req.body ?? {};
-    const username = logic.validateUsername(body.username);
-    const password = logic.validatePassword(body.password);
-    const role = logic.validateRole(body.role ?? undefined, body.queue_id ?? null);
+    const username = validate.validateUsername(body.username);
+    const password = validate.validatePassword(body.password);
+    const role = validate.validateRole(body.role ?? undefined, body.queue_id ?? null);
     const error = username.error ?? password.error ?? role.error;
     if (error) return res.status(400).json({ error });
 

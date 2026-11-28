@@ -10,7 +10,10 @@ services:
       # Runs once, when the data volume is first created.
       - ./server/sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
-      - "5432:5432"
+      # The port on your machine. Set DB_PORT if 5432 is already taken (for
+      # example by a local Postgres): DB_PORT=5433 docker compose up
+      # The app container always reaches the database at db:5432.
+      - "${DB_PORT:-5432}:5432"
     healthcheck:
       # -h 127.0.0.1 asks over TCP: while init.sql is still running, Postgres
       # only listens on a local socket, so this stays "not ready" until it's done.

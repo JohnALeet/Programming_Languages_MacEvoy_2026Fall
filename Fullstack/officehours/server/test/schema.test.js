@@ -7,6 +7,8 @@
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { createPool, resetDatabase, DATABASE_URL } = require('./helpers');
+const Patterns = require('../public/patterns');
+const { CASES } = require('./pattern-cases');
 
 describe('database constraints', () => {
   let pool;
@@ -161,6 +163,32 @@ describe('database constraints', () => {
     it('refuse usernames that are not plain lowercase names', async () => {
       for (const username of ['<script>', 'Ada', 'has space', 'a']) {
         await assert.rejects(addUser(username, 'student'), { constraint: 'username_format' }, username);
+      }
+    });
+
+    // The same rule is written twice, in two regex dialects: JavaScript's in
+    // public/patterns.js and Postgres's (POSIX) in the username_format CHECK.
+    // Run every username case through both and demand the same verdict.
+    it('agree with the JavaScript username pattern on every case', async () => {
+      const { pattern, normalize } = Patterns.rules.username;
+      const inputs = [...Object.keys(CASES.username.accept), ...CASES.username.reject];
+      // Postgres cannot store NUL at all, so it can't take part in this comparison.
+      const tidied = [...new Set(inputs.map(normalize))].filter((name) => !name.includes('\u0000'));
+      assert.ok(tidied.length >= 20, 'expected the shared cases');
+
+      for (const [index, username] of tidied.entries()) {
+        const jsSays = pattern.test(username);
+        const pgSays = await addUser(username, 'student').then(
+          () => true,
+          (err) => {
+            // CHECKs run before the unique index, so "taken" (ada is in the
+            // demo data) means the format was accepted.
+            if (err.constraint === 'users_username_key') return true;
+            assert.equal(err.constraint, 'username_format', `${JSON.stringify(username)}: ${err.message}`);
+            return false;
+          }
+        );
+        assert.equal(pgSays, jsSays, `case ${index} ${JSON.stringify(username)}: JS ${jsSays}, Postgres ${pgSays}`);
       }
     });
 

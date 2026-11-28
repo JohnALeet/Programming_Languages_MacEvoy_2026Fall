@@ -1,7 +1,7 @@
 'use strict';
 
 const jwt = require('jsonwebtoken');
-const { parseId } = require('./logic');
+const { parseId } = require('./validate');
 
 // The token says only *who* you are (the user id). What you may do is read
 // fresh from the database on every request -- see loadUser in app.js -- so a
@@ -26,9 +26,7 @@ const verifyToken = (token, secret) => {
   }
 };
 
-const bearerToken = (header = '') => {
-  const [scheme, token] = header.split(' ');
-  return scheme === 'Bearer' && token ? token : null;
-};
+// Reading the token out of the Authorization header is validate.bearerToken:
+// it checks the header against the "bearer" pattern in public/patterns.js.
 
-module.exports = { signToken, verifyToken, bearerToken };
+module.exports = { signToken, verifyToken };

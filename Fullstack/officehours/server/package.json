@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node index.js",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
-    "test:unit": "node --test test/logic.test.js test/audit.test.js",
+    "test:unit": "node --test test/patterns.test.js test/validate.test.js test/logic.test.js test/audit.test.js",
     "test:e2e": "playwright test",
     "db:reset": "node scripts/reset-db.js"
   },

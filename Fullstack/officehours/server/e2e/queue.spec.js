@@ -103,6 +103,84 @@ test('the browser checks the sign-up form before sending it', async ({ page }) =
   await expect(page.locator('#session-label')).toBeHidden();
 });
 
+test('the regex checks explain each problem as you type and block the request', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New here? Create a student account' }).click();
+  const form = page.locator('#register-form');
+  const username = form.locator('#register-username');
+  const password = form.locator('#register-password');
+  const errors = form.locator('.field-error');
+
+  // The rule's own summary from patterns.js is shown, so the page states
+  // exactly what the server will accept.
+  await expect(form.locator('[data-rule-summary]').first()).toHaveText(/^2-32 characters: lowercase letters/);
+  expect(await username.evaluate((input) => input.maxLength)).toBe(64);
+
+  let sent = false;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/register')) sent = true;
+  });
+
+  await username.fill('ada lovelace');
+  await expect(errors.nth(0)).toHaveText(/^Username must be 2-32 characters/);
+  await password.fill('short');
+  await expect(errors.nth(1)).toHaveText('Password must be at least 8 characters');
+  await form.getByRole('button', { name: 'Create account' }).click();
+  expect(await username.evaluate((input) => input.validity.customError)).toBe(true);
+  expect(sent).toBe(false);
+
+  // Fixing both clears the messages, and the account is made. Upper case is
+  // fine: the rule lowercases before it tests, just as the server does.
+  await username.fill('Ada.Lovelace');
+  await password.fill('analytical engine');
+  await expect(errors).toHaveText(['', '']);
+  await form.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.locator('#session-label')).toHaveText('Signed in as ada.lovelace (student)');
+});
+
+test('a topic with invisible control characters is stopped in the browser', async ({ page }) => {
+  await signIn(page, 'linus');
+  const topic = page.getByLabel('What do you need help with?');
+  await topic.fill('abc \u202Edcba');
+  await expect(page.locator('#join-form .field-error')).toHaveText(/control or text-direction/);
+  await topic.fill('a'.repeat(201));
+  await expect(page.locator('#join-form .field-error')).toHaveText('Keep the topic to 200 characters or fewer');
+  await topic.fill('Is a borrow checker a type system?');
+  await expect(page.locator('#join-form .field-error')).toHaveText('');
+});
+
+test('if the regex check hangs, it is stopped and the form is NOT sent', async ({ page }) => {
+  // Stand in for a catastrophically backtracking regex: a worker that loads
+  // fine, then spins forever on every check. The page must kill it after its
+  // deadline and treat the field as invalid -- never as passed.
+  await page.route('**/pattern-worker.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: "self.postMessage({ ready: true }); self.onmessage = () => { for (;;) {} };",
+    })
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New here? Create a student account' }).click();
+  const form = page.locator('#register-form');
+
+  let sent = false;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/register')) sent = true;
+  });
+
+  await form.locator('#register-username').fill('hopper');
+  await form.locator('#register-password').fill('compilers!');
+  await form.getByRole('button', { name: 'Create account' }).click();
+
+  await expect(form.locator('.field-error').first()).toHaveText(/couldn't be checked, so it can't be sent/);
+  expect(await form.locator('#register-username').evaluate((input) => input.validity.valid)).toBe(false);
+  expect(sent).toBe(false);
+  // The page itself never froze: the loop was in the worker, and it was killed.
+  await expect(page.getByRole('button', { name: 'Have an account? Sign in' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Have an account? Sign in' }).click();
+  await expect(page.locator('#login-form')).toBeVisible();
+});
+
 test('a wrong password says so and stays signed out', async ({ page }) => {
   await page.goto('/');
   const form = page.locator('#login-form');

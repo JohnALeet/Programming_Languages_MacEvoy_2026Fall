@@ -66,6 +66,34 @@ describe('business logic stays pure', () => {
   });
 });
 
+describe('regular expressions', () => {
+  const sourceFiles = () => [
+    ...serverFiles(),
+    ...fs.readdirSync(path.join(root, 'public')).map((name) => path.join('public', name)),
+    ...fs.readdirSync(path.join(root, 'test')).map((name) => path.join('test', name)),
+  ];
+
+  it('only public/patterns.js builds a regex at runtime, and it audits each one first', () => {
+    const offenders = sourceFiles()
+      .filter((file) => file.endsWith('.js') && file !== path.join('public', 'patterns.js'))
+      .filter((file) => !file.startsWith('test'))
+      .filter((file) => /\bnew RegExp\s*\(|\bRegExp\s*\(/.test(read(file)));
+    assert.deepEqual(offenders, []);
+    assert.match(read('public/patterns.js'), /const problems = auditPattern\(source\);[\s\S]{0,200}return new RegExp\(source, 'u'\)/);
+  });
+
+  // "Trojan Source": a bidi override or zero-width character in source code
+  // makes it display differently from how it runs. Tests that need such
+  // characters write them as \u escapes.
+  it('no source file contains raw invisible or text-direction characters', () => {
+    const invisible = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u;
+    const offenders = sourceFiles()
+      .filter((file) => /\.(js|html|css|sql)$/.test(file))
+      .filter((file) => invisible.test(read(file)));
+    assert.deepEqual(offenders, []);
+  });
+});
+
 describe('the browser never parses data as HTML', () => {
   const script = read('public/app.js');
   const sinks = {

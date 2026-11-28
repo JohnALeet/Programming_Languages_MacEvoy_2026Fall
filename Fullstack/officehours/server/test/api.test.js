@@ -589,3 +589,77 @@ describe('wait estimates follow real sessions', () => {
     assert.equal(queues[330].est_wait_minutes, 9, '2 ahead x 9 min / 2 TAs');
   });
 });
+
+// The server-side safety check: the regexes from public/patterns.js, run under
+// a time limit, before anything reaches SQL. Each of these would otherwise be
+// stored (and shown to a TA), or sent to Postgres, which can't store NUL at all.
+describe('the regex safety check on every input', () => {
+  const join = (topic) => post(`/api/queues/${q[111]}/tickets`, tokens.grace, { topic });
+
+  it('refuses invisible control and text-direction characters in a topic', async () => {
+    for (const topic of ['nul \u0000 byte', 'bell \u0007', 'escape \u001b[2J', 'abc \u202Edcba', 'isolate \u2066x\u2069']) {
+      const res = await join(topic);
+      assert.equal(res.status, 400, JSON.stringify(topic));
+      assert.match(res.body.error, /control or text-direction/);
+    }
+    const mine = (await get('/api/my/tickets', tokens.grace)).body;
+    assert.deepEqual(mine.filter((ticket) => ticket.queue_id === q[111]), [], 'nothing was stored');
+  });
+
+  it('still takes ordinary text in any language, and markup as text', async () => {
+    const res = await join('Rust の借用チェッカー <b>?</b>');
+    assert.equal(res.status, 201);
+    assert.equal(res.body.topic, 'Rust の借用チェッカー <b>?</b>');
+  });
+
+  it('refuses a topic far past the limit before running any regex', async () => {
+    const res = await join('a'.repeat(5000));
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /200 characters or fewer/);
+  });
+
+  it('refuses control characters in new usernames and passwords', async () => {
+    const register = (username, password) => post('/api/register', undefined, { username, password });
+    assert.equal((await register('nul\u0000name', 'password123')).status, 400);
+    const res = await register('newbie', 'tab\tin password');
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /control characters/);
+  });
+
+  it('answers impossible sign-ins as a wrong password, without a database error', async () => {
+    const wrong = await post('/api/login', undefined, { username: 'ada', password: 'nope-nope' });
+    for (const body of [
+      { username: 'ada\u0000', password: 'studentpass' },
+      { username: 'ada', password: 'student\u0000pass' },
+      { username: '<script>', password: 'studentpass' },
+      { username: 'x'.repeat(5000), password: 'studentpass' },
+      { username: 'ada', password: 'x'.repeat(5000) },
+    ]) {
+      const res = await post('/api/login', undefined, body);
+      assert.equal(res.status, 401, JSON.stringify(body).slice(0, 60));
+      assert.deepEqual(res.body, wrong.body);
+    }
+  });
+
+  it('accepts only the exact role names, not ones that merely contain them', async () => {
+    for (const role of ['xxtaxx', 'studentx', 'xadmin', 'Admin', ' ta']) {
+      const res = await post('/api/users', tokens.root, { username: 'sam', password: 'password123', role, queue_id: q[111] });
+      assert.equal(res.status, 400, role);
+      assert.equal(res.body.error, 'Role must be student, ta or admin');
+    }
+  });
+
+  it('refuses malformed or oversized Authorization headers', async () => {
+    for (const authorization of [
+      `bearer ${tokens.ada}`,
+      `Bearer  ${tokens.ada}`,
+      `Bearer ${tokens.ada} extra`,
+      `Bearer ${tokens.ada}.`,
+      `Bearer ${'a'.repeat(3000)}.b.c`,
+    ]) {
+      const res = await api.request('GET', '/api/my/tickets', { headers: { authorization } });
+      assert.equal(res.status, 401, authorization.slice(0, 40));
+    }
+    assert.equal((await get('/api/my/tickets', tokens.ada)).status, 200, 'the real token still works');
+  });
+});

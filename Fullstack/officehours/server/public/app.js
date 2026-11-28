@@ -136,6 +136,153 @@ const say = (element, message, kind = 'info') => {
 };
 
 // ---------------------------------------------------------------------------
+// Form validation with regular expressions.
+//
+// A field marked data-rule="username" (or password, topic) is checked against
+// the regex of that name in patterns.js -- the very same one the server uses.
+// Three limits keep that check safe, and none of them assumes the best:
+//
+//   1. Length. maxlength is set from the rule, so the field can't take more
+//      than the rule will even look at; patterns.js checks the length again
+//      before any regex runs.
+//   2. Time. The regex runs in a Web Worker (pattern-worker.js). If it hasn't
+//      answered within PATTERN_TIMEOUT_MS, the worker is killed and the field
+//      is marked invalid. A worker can be stopped mid-regex; the page's own
+//      thread can't.
+//   3. Fail closed. While a check is running the field counts as invalid
+//      ("Checking..."), and a check that times out or crashes leaves it invalid.
+//      Only a check that finished and said yes lets the form be sent.
+//
+// The forms have novalidate so that submitting waits for the checks to finish
+// (validateForm) and then asks the browser to show any problem. The server
+// checks everything again: this is for quick feedback, not for security.
+//
+// The sign-in form has no rules on purpose: it must accept whatever an
+// existing account's password is, even one made before a rule changed.
+
+const PATTERN_TIMEOUT_MS = 250; // per check; a real one takes well under 1ms
+const PATTERN_STARTUP_MS = 5000; // to load the worker in the first place
+
+const uncheckable = (reason) => ({
+  error: "This field couldn't be checked, so it can't be sent yet. Try a shorter value.",
+  reason,
+});
+
+// checkPattern(ruleName, value) -> Promise of { value } or { error, reason }.
+// Never rejects: every failure becomes an error result.
+const checkPattern = (() => {
+  let worker = null;
+  let ready = null; // resolves once the worker has loaded patterns.js
+  let nextId = 1;
+  const pending = new Map(); // request id -> { resolve, timer }
+
+  // Kill the worker and refuse everything still waiting on it. The next
+  // check starts a fresh one.
+  const stop = (reason) => {
+    worker?.terminate();
+    worker = null;
+    ready = null;
+    for (const { resolve, timer } of pending.values()) {
+      clearTimeout(timer);
+      resolve(uncheckable(reason));
+    }
+    pending.clear();
+  };
+
+  const start = () => {
+    const current = new Worker('pattern-worker.js');
+    worker = current;
+    ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('startup timeout')), PATTERN_STARTUP_MS);
+      current.addEventListener('message', ({ data }) => {
+        if (data.ready) {
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
+        const job = pending.get(data.id);
+        if (!job) return; // already timed out
+        pending.delete(data.id);
+        clearTimeout(job.timer);
+        job.resolve(data.result);
+      });
+      current.addEventListener('error', (event) => {
+        event.preventDefault();
+        clearTimeout(timer);
+        reject(new Error('worker error'));
+        if (worker === current) stop('error');
+      });
+    });
+  };
+
+  return async (rule, value) => {
+    if (typeof Worker === 'undefined') return uncheckable('unavailable');
+    if (!ready) start();
+    const startup = ready;
+    try {
+      await startup;
+    } catch {
+      if (ready === startup) stop('unavailable');
+      return uncheckable('unavailable');
+    }
+    if (!worker) return uncheckable('unavailable'); // stopped while we waited
+    const current = worker;
+    return new Promise((resolve) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        if (worker === current) stop('timeout');
+      }, PATTERN_TIMEOUT_MS);
+      pending.set(id, { resolve, timer });
+      current.postMessage({ id, rule, value });
+    });
+  };
+})();
+
+// Typing fast starts overlapping checks; only the newest may set the verdict.
+const latestCheck = new WeakMap(); // input -> number of its newest check
+const ruleFields = (form) => [...form.querySelectorAll('[data-rule]')];
+const noteFor = (input) => input.closest('label')?.querySelector('.field-error');
+
+const validateField = async (input) => {
+  const ticket = (latestCheck.get(input) ?? 0) + 1;
+  latestCheck.set(input, ticket);
+  input.setCustomValidity('Checking…'); // invalid until the check says otherwise
+
+  const result = await checkPattern(input.dataset.rule, input.value);
+  if (latestCheck.get(input) !== ticket) return false; // superseded: not proof of anything
+
+  input.setCustomValidity(result.error ?? '');
+  const note = noteFor(input);
+  if (note) note.textContent = input.value === '' ? '' : (result.error ?? '');
+  return !result.error;
+};
+
+// Check every rule field, then let the browser point at the first problem.
+const validateForm = async (form) => {
+  const results = await Promise.all(ruleFields(form).map(validateField));
+  const allPassed = results.every(Boolean);
+  return form.reportValidity() && allPassed;
+};
+
+// After a form is cleared: forget the old verdicts (and any check in flight).
+const clearChecks = (form) => {
+  for (const input of ruleFields(form)) {
+    latestCheck.set(input, (latestCheck.get(input) ?? 0) + 1);
+    input.setCustomValidity('');
+    const note = noteFor(input);
+    if (note) note.textContent = '';
+  }
+};
+
+for (const input of document.querySelectorAll('[data-rule]')) {
+  const rule = Patterns.rules[input.dataset.rule];
+  input.maxLength = rule.maxInputLength;
+  const summary = input.closest('label')?.querySelector('[data-rule-summary]');
+  if (summary) summary.textContent = rule.summary;
+  input.addEventListener('input', () => validateField(input));
+}
+
+// ---------------------------------------------------------------------------
 // Formatting.
 
 const ordinal = (n) => {
@@ -478,6 +625,7 @@ const setSession = ({ token, user }) => {
   storage.set(TOKEN_KEY, token);
   els.loginForm.reset();
   els.registerForm.reset();
+  clearChecks(els.registerForm);
   say(els.authStatus, '');
   render();
   return refresh();
@@ -532,6 +680,7 @@ els.loginForm.addEventListener('submit', async (event) => {
 
 els.registerForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!(await validateForm(els.registerForm))) return;
   try {
     await setSession(
       await api('POST', '/api/register', {
@@ -547,14 +696,16 @@ els.registerForm.addEventListener('submit', async (event) => {
 els.authSwitch.addEventListener('click', () => showRegister(els.registerForm.hidden));
 els.logout.addEventListener('click', () => signOut('Signed out.'));
 
-els.joinForm.addEventListener('submit', (event) => {
+els.joinForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!(await validateForm(els.joinForm))) return;
   act(els.studentStatus, async () => {
     const ticket = await api('POST', `/api/queues/${els.joinQueue.value}/tickets`, {
       topic: els.joinTopic.value,
     });
     state.newTicketId = ticket.id;
     els.joinTopic.value = '';
+    clearChecks(els.joinForm);
     return `You're ${ordinal(ticket.position)} in line.`;
   });
 });
@@ -601,8 +752,9 @@ els.userRole.addEventListener('change', () => {
   els.userQueueRow.hidden = els.userRole.value !== 'ta';
 });
 
-els.userForm.addEventListener('submit', (event) => {
+els.userForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!(await validateForm(els.userForm))) return;
   act(els.userStatus, async () => {
     const role = els.userRole.value;
     const person = await api('POST', '/api/users', {
@@ -612,6 +764,7 @@ els.userForm.addEventListener('submit', (event) => {
       queue_id: role === 'ta' ? Number(els.userQueue.value) : null,
     });
     els.userForm.reset();
+    clearChecks(els.userForm);
     els.userQueueRow.hidden = true;
     return `Added ${person.username}.`;
   });

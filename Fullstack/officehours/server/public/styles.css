@@ -267,6 +267,16 @@ textarea:user-invalid {
   color: var(--ink-soft);
 }
 
+/* What the regex check said about a field (app.js validateField). */
+.field-error {
+  font-weight: 400;
+  color: var(--danger);
+}
+
+.field-error:empty {
+  display: none;
+}
+
 .stack {
   display: grid;
   gap: var(--space-4);

@@ -56,9 +56,10 @@
             <button class="button button--primary" type="submit">Sign in</button>
           </form>
 
-          <!-- The pattern/minlength attributes are the browser-side check, for quick
-               feedback. The server repeats every check: anyone can skip this page. -->
-          <form id="register-form" class="stack" hidden>
+          <!-- Fields with data-rule are checked as you type against the regular
+               expression of that name in patterns.js (see app.js). The server
+               checks the same patterns again: anyone can skip this page. -->
+          <form id="register-form" class="stack" novalidate hidden>
             <label>
               Username
               <input
@@ -66,9 +67,10 @@
                 name="username"
                 autocomplete="username"
                 required
-                pattern="[a-zA-Z0-9][a-zA-Z0-9\/._\-]{1,31}"
-                title="2-32 characters: letters, digits, and . _ - /"
+                data-rule="username"
               />
+              <span class="hint" data-rule-summary></span>
+              <span class="field-error" aria-live="polite"></span>
             </label>
             <label>
               Password
@@ -79,9 +81,10 @@
                 autocomplete="new-password"
                 required
                 minlength="8"
-                maxlength="72"
+                data-rule="password"
               />
-              <span class="hint">At least 8 characters.</span>
+              <span class="hint" data-rule-summary></span>
+              <span class="field-error" aria-live="polite"></span>
             </label>
             <button class="button button--primary" type="submit">Create account</button>
           </form>
@@ -98,7 +101,7 @@
           <h2 id="student-title">Your place in line</h2>
           <div id="my-tickets" class="tickets"></div>
 
-          <form id="join-form" class="stack sheet">
+          <form id="join-form" class="stack sheet" novalidate>
             <label>
               Queue
               <select id="join-queue" required></select>
@@ -109,9 +112,11 @@
                 id="join-topic"
                 rows="2"
                 required
-                maxlength="200"
+                data-rule="topic"
                 placeholder="My parser loops forever on left recursion"
               ></textarea>
+              <span class="hint" data-rule-summary></span>
+              <span class="field-error" aria-live="polite"></span>
             </label>
             <button class="button button--primary" type="submit">Get in line</button>
             <p id="join-hint" class="hint" hidden></p>
@@ -149,20 +154,21 @@
 
       <section id="admin-panel" class="sheet people" aria-labelledby="admin-title" hidden>
         <h2 id="admin-title">People</h2>
-        <form id="user-form" class="user-form">
+        <form id="user-form" class="user-form" novalidate>
           <label>
             Username
             <input
               id="user-username"
               required
-              pattern="[a-zA-Z0-9][a-zA-Z0-9\/._\-]{1,31}"
-              title="2-32 characters: letters, digits, and . _ - /"
+              data-rule="username"
               placeholder="ta/111"
             />
+            <span class="field-error" aria-live="polite"></span>
           </label>
           <label>
             Password
-            <input id="user-password" type="password" autocomplete="new-password" required minlength="8" maxlength="72" />
+            <input id="user-password" type="password" autocomplete="new-password" required minlength="8" data-rule="password" />
+            <span class="field-error" aria-live="polite"></span>
           </label>
           <label>
             Role
@@ -193,6 +199,7 @@
       </section>
     </main>
 
+    <script src="patterns.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
